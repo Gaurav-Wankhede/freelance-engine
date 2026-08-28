@@ -52,8 +52,8 @@ pub async fn start_server(turso: TursoDb, port: u16) -> DbResult<()> {
 }
 
 async fn get_tax_api(Query(params): Query<TaxQuery>) -> (StatusCode, Json<serde_json::Value>) {
-    let gross_usd = params.gross_usd.unwrap_or(60000.0);
-    let rate = params.usd_inr_rate.unwrap_or(86.5);
+    let gross_usd = params.gross_usd.unwrap_or(0.0).max(0.0);
+    let rate = params.usd_inr_rate.unwrap_or(86.5).max(1.0);
     let report = IndianTaxEngine::compute_tax(gross_usd, rate);
     (StatusCode::OK, Json(serde_json::to_value(report).unwrap()))
 }
@@ -210,7 +210,7 @@ async fn dashboard_html() -> Html<&'static str> {
         </div>
         <div class="flex items-center gap-2 mono text-xs">
           <label class="text-slate-400">Target Annual Gross USD:</label>
-          <input id="taxInputUsd" type="number" value="60000" onchange="loadTaxData()" class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-white w-28 font-bold">
+          <input id="taxInputUsd" type="number" min="0" value="60000" oninput="loadTaxData()" class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-white w-28 font-bold">
         </div>
       </div>
 
@@ -431,7 +431,10 @@ async fn dashboard_html() -> Html<&'static str> {
     }
 
     async function loadTaxData() {
-      const usdVal = parseFloat(document.getElementById('taxInputUsd').value) || 60000;
+      const rawInput = document.getElementById('taxInputUsd').value.trim();
+      const parsed = parseFloat(rawInput);
+      const usdVal = (isNaN(parsed) || rawInput === '') ? 0.0 : Math.max(0.0, parsed);
+
       const res = await fetch(`/api/tax?gross_usd=${usdVal}&usd_inr_rate=86.5`);
       const tax = await res.json();
 

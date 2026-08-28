@@ -44,11 +44,15 @@ impl IndianTaxEngine {
     /// Computes full Indian Tax and Forex Currency Conversion liability
     /// in accordance with Rule 115 (SBI TT Buying Rate), Section 44ADA Presumptive Taxation,
     /// Section 115BAC New Tax Regime, and FEMA Foreign Exchange Inward Remittance laws.
-    pub fn compute_tax(gross_annual_usd: f64, mid_market_rate: f64) -> IndianTaxReport {
-        // Statutory Rule 115: Uses SBI TT Buying Rate (typically ~0.4% below mid-market)
+    /// Handles zero revenue ($0 USD), negative clamps, and extreme bounds deterministically.
+    pub fn compute_tax(gross_annual_usd_raw: f64, mid_market_rate_raw: f64) -> IndianTaxReport {
+        let gross_annual_usd = gross_annual_usd_raw.max(0.0);
+        let mid_market_rate = mid_market_rate_raw.max(1.0);
+
+        // Statutory Rule 115: Uses SBI TT Buying Rate (typically ~0.35 INR below mid-market)
         let sbi_tt_buying_rate = (mid_market_rate - 0.35).max(1.0);
         let gross_annual_inr_rule_115 = gross_annual_usd * sbi_tt_buying_rate;
-        let gross_annual_inr_realized = gross_annual_usd * (sbi_tt_buying_rate - 0.40); // Actual realization post bank spread
+        let gross_annual_inr_realized = (gross_annual_usd * (sbi_tt_buying_rate - 0.40)).max(0.0);
 
         // Section 44ADA: Limit is Rs 75 Lakhs (Rs 7,500,000) for 100% digital foreign receipts
         let max_44ada_limit_inr = 7_500_000.0;
@@ -95,7 +99,7 @@ impl IndianTaxEngine {
         }
 
         // Section 87A Rebate: Under New Tax Regime, if taxable profit <= 7,00,000, rebate = 100%
-        let section_87a_rebate_inr = if taxable <= 700_000.0 {
+        let section_87a_rebate_inr = if taxable <= 700_000.0 && taxable > 0.0 {
             base_tax
         } else {
             0.0
@@ -121,14 +125,21 @@ impl IndianTaxEngine {
                 "Mandatory GST Registration (Turnover > Rs 20 Lakhs). Zero-rated supply under Section 16 IGST Act.".to_string(),
                 true,
             )
-        } else {
+        } else if gross_annual_inr_rule_115 > 0.0 {
             (
                 "Optional GST Registration (Turnover <= Rs 20 Lakhs). If registered, file LUT for 0% IGST export.".to_string(),
                 true,
             )
+        } else {
+            (
+                "Zero Turnover ($0.00). No GST registration or Advance Tax liability required.".to_string(),
+                false,
+            )
         };
 
-        let advance_tax_due_date = if is_eligible_44ada {
+        let advance_tax_due_date = if gross_annual_usd <= 0.0 {
+            "No Advance Tax liability ($0 Turnover)".to_string()
+        } else if is_eligible_44ada {
             "Single Installment: 100% payable on or before March 15 (Section 211)".to_string()
         } else {
             "Quarterly Installments: June 15 (15%), Sept 15 (45%), Dec 15 (75%), March 15 (100%)".to_string()
@@ -141,8 +152,8 @@ impl IndianTaxEngine {
                 platform_fee_percent: 0.0,
                 fx_spread_percent: 0.5,
                 estimated_gross_realized_usd: gross_annual_usd * 0.995,
-                estimated_realized_inr: gross_annual_usd * 0.995 * (mid_market_rate - 0.15),
-                fee_loss_inr: gross_annual_usd * 0.005 * mid_market_rate,
+                estimated_realized_inr: (gross_annual_usd * 0.995 * (mid_market_rate - 0.15)).max(0.0),
+                fee_loss_inr: (gross_annual_usd * 0.005 * mid_market_rate).max(0.0),
                 fira_automation: "Automated FIRA / e-FIRC provided directly for EDPMS".to_string(),
             },
             GatewayComparison {
@@ -150,8 +161,8 @@ impl IndianTaxEngine {
                 platform_fee_percent: 0.0,
                 fx_spread_percent: 1.0,
                 estimated_gross_realized_usd: gross_annual_usd * 0.99,
-                estimated_realized_inr: gross_annual_usd * 0.99 * (mid_market_rate - 0.35),
-                fee_loss_inr: gross_annual_usd * 0.01 * mid_market_rate,
+                estimated_realized_inr: (gross_annual_usd * 0.99 * (mid_market_rate - 0.35)).max(0.0),
+                fee_loss_inr: (gross_annual_usd * 0.01 * mid_market_rate).max(0.0),
                 fira_automation: "Bank wire generates statutory FIRA via receiving bank".to_string(),
             },
             GatewayComparison {
@@ -159,8 +170,8 @@ impl IndianTaxEngine {
                 platform_fee_percent: 10.0,
                 fx_spread_percent: 1.5,
                 estimated_gross_realized_usd: gross_annual_usd * 0.90,
-                estimated_realized_inr: gross_annual_usd * 0.90 * (mid_market_rate - 1.20),
-                fee_loss_inr: (gross_annual_usd * mid_market_rate) - (gross_annual_usd * 0.90 * (mid_market_rate - 1.20)),
+                estimated_realized_inr: (gross_annual_usd * 0.90 * (mid_market_rate - 1.20)).max(0.0),
+                fee_loss_inr: ((gross_annual_usd * mid_market_rate) - (gross_annual_usd * 0.90 * (mid_market_rate - 1.20))).max(0.0),
                 fira_automation: "Manual FIRC request required through Upwork support bank".to_string(),
             },
             GatewayComparison {
@@ -168,8 +179,8 @@ impl IndianTaxEngine {
                 platform_fee_percent: 4.4,
                 fx_spread_percent: 3.5,
                 estimated_gross_realized_usd: gross_annual_usd * 0.956,
-                estimated_realized_inr: gross_annual_usd * 0.956 * (mid_market_rate - 2.80),
-                fee_loss_inr: (gross_annual_usd * mid_market_rate) - (gross_annual_usd * 0.956 * (mid_market_rate - 2.80)),
+                estimated_realized_inr: (gross_annual_usd * 0.956 * (mid_market_rate - 2.80)).max(0.0),
+                fee_loss_inr: ((gross_annual_usd * mid_market_rate) - (gross_annual_usd * 0.956 * (mid_market_rate - 2.80))).max(0.0),
                 fira_automation: "Monthly consolidated FIRC downloadable from dashboard".to_string(),
             },
         ];
